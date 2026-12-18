@@ -2,7 +2,7 @@
 NVIDIAFKU || Nvidia API endpoint cleanup to use for roleplay and normal use. 
 
 1. **its beta and unstable so please report any crashes and problem to me. AI was also used in this project.**
-2. **HTTPS Mode is highly unstable so i suggest not use it and if you can fix it please do it. Use the local host for now**
+2. **The server runs on localhost HTTP only (`http://localhost:5000/v1`). HTTPS and LAN access have been removed.**
 3. **Read the full ReadME nicely before complaining and also if its still broken report me ASAP**
 4. **Some android OS like Lenovo ZUI can face some issue idk why but on my other android it is working fine.**
 5. **MacOS and Linux not tested**
@@ -21,9 +21,33 @@ NVIDIAFKU || Nvidia API endpoint cleanup to use for roleplay and normal use.
 |---|---|---|---|---|---|
 | `nvidia/nemotron-3.5-super-vl-120b-a12b` | Nemotron 3.5 Super early-access reasoning model for agentic, coding, tool-calling, and multimodal workloads | 262K | 124B | Text, Image | Text |
 | `nvidia/nemotron-3.5-lightning-30b-a3b` | Fastest 30B A3B MoE model with leading domain accuracy for specialized agentic tasks | 1M | 30B | Text | Text |
+| `moonshotai/kimi-k3.1-pro` | Moonshot AI multimodal reasoning model for agentic coding, 3D creation, and finance | 1M | 2.8T (104B active) | Text, Image | Text |
+| `minimaxai/minimax-m3.1-flash` | MiniMax native multimodal MoE model for coding, agentic workflows, computer use, and cybersecurity | 1M | 428B (23B active) | Text, Image, Video | Text |
+| `z-ai/glm-5.3-flash` | Z.ai natively multimodal GLM-5 MoE model for coding, reasoning, and multimodal workloads | 1M | 320B (18B active) | Text, Image | Text |
 | `nvidia/nemotron-3-ultra-550b-a55b` | Open, efficient hybrid Mamba-Transformer MoE with 1M context, excelling in agentic reasoning, coding, planning, tool calling, and more | 1M | 561B | Text | Text |
 | `openai/gpt-oss-20b` | Smaller Mixture of Experts (MoE) text-only LLM for efficient AI reasoning and math | 131K | 21B | Text | Text |
 There are other text models also available but these are stable and ready to use for roleplay and coding tools.
+
+## 🤖 AUTO-BEST MODEL MODE
+
+NVIDIAFKU can pick the best model for you automatically. When enabled, the engine **pings every model in the catalog** with a tiny 1-token request, measures latency/availability, and routes your requests to the **fastest healthy model**. It re-probes in the background and re-selects automatically (with anti-flapping, so it won't jump between models for no reason).
+
+- Toggle it in the CLI: **Models screen → [T]** (Desktop) or **[4] Best Model → [T]** (Mobile/Termux)
+- REST API:
+  - `GET /v1/engine/models/health` — last probe results & latencies
+  - `POST /v1/engine/models/health` with `{"force": true, "select": true}` — re-probe now and switch to the best
+  - `POST /v1/engine/auto-model` with `{"enabled": true}` — turn Auto-Best on/off
+- Switching to a specific model manually (CLI or `POST /v1/engine/model`) always **disables Auto-Best** so your choice sticks. Re-enable it any time.
+
+### 🚑 Hung-Model Failover (on by default)
+
+If the active model **fails or hangs mid-request** (HTTP 5xx/408/429, connect/read timeout, or a stream that dies), NVIDIAFKU automatically **retries your request with the next fastest healthy model** and marks the failed one for re-probing. You'll see a `⚠️ FAILOVER` line in the logs. Configure it via `POST /v1/engine/config`:
+
+- `{"auto_failover": false}` — disable failover (return the error instead)
+- `{"failover_first_byte_timeout": 60}` — read timeout (seconds) for retry attempts
+- `{"failover_max_models": 3}` — max models tried per request
+
+*(Failover happens before any content is sent to your client, so you never get duplicated output. If a stream dies mid-generation, that response can't be retried — but the model is marked unhealthy so the next request routes elsewhere.)*
 
 # Steps to get Nvidia API
 1. go to `https://build.nvidia.com/models`
@@ -41,7 +65,7 @@ There are other text models also available but these are stable and ready to use
 Open **Termux** and paste this single command:
 
 ```bash
-pkg update -y && pkg install -y python git openssl-tool && git clone https://github.com/aisahilbhagat/nvidiafku.git && cd nvidiafku && chmod +x start.sh && ./start.sh
+pkg update -y && pkg install -y python git && git clone https://github.com/aisahilbhagat/nvidiafku.git && cd nvidiafku && chmod +x start.sh && ./start.sh
 
 ```
 

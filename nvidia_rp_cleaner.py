@@ -68,6 +68,49 @@ def log_generation_event(model_name, generated_ok, output_tokens, total_tokens, 
     )
 
 
+def normalize_modalities(value):
+    """
+    Normalizes a modality list/string (e.g. ['Text', 'Image'] or 'text, image, video')
+    into a deduplicated list of lowercase canonical names: ['text', 'image', 'video'].
+    """
+    if value is None:
+        return []
+    if isinstance(value, str):
+        raw_items = re.split(r"[,+/|]", value)
+    elif isinstance(value, (list, tuple, set)):
+        raw_items = list(value)
+    else:
+        return []
+
+    aliases = {
+        "text": "text",
+        "string": "text",
+        "image": "image",
+        "images": "image",
+        "image_url": "image",
+        "vision": "image",
+        "video": "video",
+        "videos": "video",
+        "video_url": "video",
+        "audio": "audio",
+        "input_audio": "audio",
+        "audio_url": "audio",
+        "file": "file",
+        "files": "file",
+        "document": "file",
+    }
+
+    result = []
+    for item in raw_items:
+        key = str(item).strip().lower()
+        if not key:
+            continue
+        modality = aliases.get(key, key)
+        if modality not in result:
+            result.append(modality)
+    return result
+
+
 class EngineCore:
     """
     Central stateful engine and plugin bus designed for seamless integration with:
@@ -84,6 +127,10 @@ class EngineCore:
         self.config = {
             "active_model": DEFAULT_MODEL,
             "force_active_model": True,       # If False, honors valid NVIDIA models requested by client
+            "auto_select_model": False,       # Auto-Best mode: probe models & route to the fastest healthy one
+            "auto_failover": True,            # On upstream failure/hang, retry the request with the next best healthy model
+            "failover_first_byte_timeout": 60,# Read timeout (seconds) used for failover retry attempts
+            "failover_max_models": 3,         # Max models tried per request (1 = failover disabled)
             "default_thinking": False,        # Default thinking state when not specified by request
             "expose_reasoning": False,        # When thinking=True, whether to keep or strip reasoning_content
             "rp_mode": False,                 # Controlled by roleplay.py (adds RP-specific prompt nudges if True)
@@ -93,6 +140,14 @@ class EngineCore:
             "connect_timeout": 15,
             "read_timeout": 300,              # Extended timeout for large coding files & vision tasks
         }
+
+        # Optional callbacks (wired by model_switch.py) for Auto-Best & failover:
+        #   auto_model_resolver          -> picks the best model per-request (Auto-Best mode)
+        #   failover_candidates_provider -> ordered healthy models for in-flight retry
+        #   on_model_failure             -> marks a model unhealthy after a live failure/hang
+        self.auto_model_resolver = None
+        self.failover_candidates_provider = None
+        self.on_model_failure = None
 
         # Dynamic API Key Store
         self.api_keys = {
@@ -107,6 +162,9 @@ class EngineCore:
                 "id": DEFAULT_MODEL,
                 "owned_by": "nvidia",
                 "vision": True,
+                "video": False,
+                "input_modalities": ["text", "image"],
+                "output_modalities": ["text"],
                 "thinking_capable": True,
                 "tools_capable": True,
                 "description": "NVIDIA Nemotron 3.5 Super VL 120B (Text + Vision + Coding + RP)"
@@ -172,12 +230,40 @@ class EngineCore:
         return data
 
     # --- Model Management Circuitry for model_switch.py ---
-    def register_model(self, model_id, vision=True, thinking_capable=True, tools_capable=True, description=""):
+    def register_model(
+        self,
+        model_id,
+        vision=True,
+        thinking_capable=True,
+        tools_capable=True,
+        description="",
+        input_modalities=None,
+        output_modalities=None,
+        video=False,
+    ):
+        """
+        Registers a model with its input/output modalities.
+        `input_modalities` can be a list like ["text", "image", "video"] (or a
+        comma-separated string). When omitted, it falls back to the legacy
+        `vision`/`video` booleans so existing callers keep working.
+        """
+        input_mods = normalize_modalities(input_modalities)
+        if not input_mods:
+            input_mods = ["text", "image"] if vision else ["text"]
+            if video and "video" not in input_mods:
+                input_mods.append("video")
+        if "text" not in input_mods:
+            input_mods.insert(0, "text")
+        output_mods = normalize_modalities(output_modalities) or ["text"]
+
         with self.lock:
             self.model_registry[model_id] = {
                 "id": model_id,
                 "owned_by": "nvidia",
-                "vision": vision,
+                "vision": "image" in input_mods,
+                "video": "video" in input_mods,
+                "input_modalities": input_mods,
+                "output_modalities": output_mods,
                 "thinking_capable": thinking_capable,
                 "tools_capable": tools_capable,
                 "description": description or model_id
@@ -332,6 +418,29 @@ def is_valid_nvapi_key(key):
     )
 
 
+def resolve_engine_api_key():
+    """
+    Resolves the best available NVIDIA API key WITHOUT a Flask request context
+    (used by background probes in model_switch.py):
+      1. Runtime CLI/API override key (`engine.api_keys['runtime_override']`) if valid.
+      2. `HARDCODED_API_KEY` if it is a valid `nvapi-...` key.
+      3. `NVIDIA_API_KEY` environment variable fallback.
+    """
+    runtime_key = engine.api_keys.get("runtime_override", "")
+    if is_valid_nvapi_key(runtime_key):
+        return runtime_key.strip()
+
+    hardcoded_key = engine.api_keys.get("hardcoded", "")
+    if is_valid_nvapi_key(hardcoded_key):
+        return hardcoded_key.strip()
+
+    env_key = engine.api_keys.get("env", "")
+    if is_valid_nvapi_key(env_key):
+        return env_key.strip()
+
+    return ""
+
+
 def resolve_api_key(req):
     """
     Priority Order:
@@ -430,6 +539,18 @@ def resolve_target_model(req_data, req_headers):
     if header_override:
         return header_override.strip()
 
+    # Auto-Best mode: the registered resolver (model_switch.py) picks the
+    # fastest healthy model from cached probe results (never blocks requests).
+    if engine.config.get("auto_select_model", False):
+        resolver = getattr(engine, "auto_model_resolver", None)
+        if callable(resolver):
+            try:
+                auto_model = resolver()
+                if auto_model:
+                    return auto_model
+            except Exception as auto_err:
+                print(f"[Auto-Model Resolver Error]: {auto_err}")
+
     active_model = engine.config.get("active_model", DEFAULT_MODEL)
     if engine.config.get("force_active_model", True):
         return active_model
@@ -446,9 +567,14 @@ def resolve_target_model(req_data, req_headers):
 # =====================================================================
 # UNIVERSAL MESSAGE SANITIZER (Vision + Coding Tools + General Chat + RP)
 # =====================================================================
-def normalize_content(content, vision_enabled=True):
+def normalize_content(content, vision_enabled=True, allowed_modalities=None):
     """
     Handles both plain string content and OpenAI/Anthropic multimodal content arrays.
+
+    `allowed_modalities` (optional) is the target model's accepted input modality
+    list (e.g. ["text", "image"] or ["text", "image", "video"]). Media parts that the
+    selected model does not accept are omitted and replaced with a short text note,
+    so text-only models never receive unsupported image/video/audio blocks.
     """
     if content is None:
         return "", False
@@ -459,9 +585,22 @@ def normalize_content(content, vision_enabled=True):
     if not isinstance(content, list):
         return str(content), False
 
+    allowed = None
+    if allowed_modalities is not None:
+        allowed = {m.strip().lower() for m in normalize_modalities(allowed_modalities)}
+
+    allow_image = vision_enabled and (allowed is None or "image" in allowed)
+    allow_video = vision_enabled and (allowed is None or "video" in allowed)
+    allow_audio = vision_enabled and (allowed is None or "audio" in allowed)
+
     has_media = False
     normalized_parts = []
     text_only_parts = []
+    omitted_kinds = []
+
+    def note_omitted(kind):
+        if kind not in omitted_kinds:
+            omitted_kinds.append(kind)
 
     for part in content:
         if isinstance(part, str):
@@ -481,7 +620,10 @@ def normalize_content(content, vision_enabled=True):
                 normalized_parts.append({"type": "text", "text": txt})
                 text_only_parts.append(txt)
 
-        elif p_type == "image_url" and vision_enabled:
+        elif p_type == "image_url":
+            if not allow_image:
+                note_omitted("image")
+                continue
             has_media = True
             img_val = part.get("image_url")
             if isinstance(img_val, str):
@@ -492,7 +634,10 @@ def normalize_content(content, vision_enabled=True):
                     clean_img["detail"] = img_val["detail"]
                 normalized_parts.append({"type": "image_url", "image_url": clean_img})
 
-        elif p_type == "image" and vision_enabled:
+        elif p_type == "image":
+            if not allow_image:
+                note_omitted("image")
+                continue
             source = part.get("source", {})
             if isinstance(source, dict):
                 media_type = source.get("media_type", "image/jpeg")
@@ -511,11 +656,56 @@ def normalize_content(content, vision_enabled=True):
                         "image_url": {"url": url}
                     })
 
-        elif p_type in ["input_audio", "audio_url", "video_url"] and vision_enabled:
+        elif p_type == "video_url":
+            if not allow_video:
+                note_omitted("video")
+                continue
+            vid_val = part.get("video_url")
+            if isinstance(vid_val, str):
+                has_media = True
+                normalized_parts.append({"type": "video_url", "video_url": {"url": vid_val}})
+            elif isinstance(vid_val, dict) and vid_val.get("url"):
+                has_media = True
+                normalized_parts.append({"type": "video_url", "video_url": {"url": vid_val["url"]}})
+            else:
+                has_media = True
+                normalized_parts.append(part)
+
+        elif p_type == "video":
+            if not allow_video:
+                note_omitted("video")
+                continue
+            source = part.get("source", {})
+            if isinstance(source, dict):
+                media_type = source.get("media_type", "video/mp4")
+                data_b64 = source.get("data", "")
+                url = source.get("url", "")
+                if data_b64:
+                    has_media = True
+                    normalized_parts.append({
+                        "type": "video_url",
+                        "video_url": {"url": f"data:{media_type};base64,{data_b64}"}
+                    })
+                elif url:
+                    has_media = True
+                    normalized_parts.append({
+                        "type": "video_url",
+                        "video_url": {"url": url}
+                    })
+
+        elif p_type in ["input_audio", "audio_url"]:
+            if not allow_audio:
+                note_omitted("audio")
+                continue
             has_media = True
             normalized_parts.append(part)
 
-    if has_media and vision_enabled:
+    for kind in omitted_kinds:
+        note = f"[{kind.capitalize()} attachment omitted: selected model does not support {kind} input]"
+        normalized_parts.append({"type": "text", "text": note})
+        text_only_parts.append(note)
+
+    if has_media:
         return normalized_parts, True
 
     return "\n".join(text_only_parts), False
@@ -543,7 +733,7 @@ def merge_message_contents(existing_content, new_content):
     return list_a + list_b
 
 
-def clean_messages_universal(messages, thinking_enabled=False, rp_mode=False, vision_enabled=True):
+def clean_messages_universal(messages, thinking_enabled=False, rp_mode=False, vision_enabled=True, allowed_modalities=None):
     """Universal message sanitizer supporting Vision, Coding Tools, RP, and Dynamic Thinking."""
     if not isinstance(messages, list) or len(messages) == 0:
         messages = [{"role": "user", "content": "Hello"}]
@@ -565,7 +755,11 @@ def clean_messages_universal(messages, thinking_enabled=False, rp_mode=False, vi
         else:
             role = "user"
 
-        norm_content, is_vision = normalize_content(msg.get("content"), vision_enabled=vision_enabled)
+        norm_content, is_vision = normalize_content(
+            msg.get("content"),
+            vision_enabled=vision_enabled,
+            allowed_modalities=allowed_modalities
+        )
         if is_vision:
             has_any_vision = True
 
@@ -861,6 +1055,16 @@ def stream_cleaned_response(upstream_response, model_name, thinking_enabled=Fals
             error_detail=error_reason
         )
 
+        # A stream that died mid-generation marks the model unhealthy so Auto-Best
+        # and failover avoid it on upcoming requests.
+        if stream_had_error:
+            on_fail = getattr(engine, "on_model_failure", None)
+            if callable(on_fail):
+                try:
+                    on_fail(model_name, error_reason or "stream failed")
+                except Exception:
+                    pass
+
 
 # =====================================================================
 # UPSTREAM PAYLOAD BUILDER (No Artificial Token Limits + Full Tool & Vision Support)
@@ -970,11 +1174,22 @@ def chat_completions():
         vision_enabled = bool(engine.config.get("vision_enabled", True))
         is_stream = bool(req_data.get("stream", False))
 
+        # Per-model input modality capabilities (from the model registry / catalog)
+        model_meta = engine.model_registry.get(model_name)
+        allowed_modalities = None
+        if isinstance(model_meta, dict):
+            allowed_modalities = model_meta.get("input_modalities")
+            if allowed_modalities is None:
+                allowed_modalities = ["text", "image"] if model_meta.get("vision", True) else ["text"]
+                if model_meta.get("video") and "video" not in allowed_modalities:
+                    allowed_modalities = list(allowed_modalities) + ["video"]
+
         context.update({
             "model_name": model_name,
             "thinking_enabled": thinking_enabled,
             "rp_mode": rp_mode,
-            "is_stream": is_stream
+            "is_stream": is_stream,
+            "allowed_modalities": allowed_modalities
         })
 
         # 3. Clean & normalize messages
@@ -984,7 +1199,8 @@ def chat_completions():
             raw_messages,
             thinking_enabled=thinking_enabled,
             rp_mode=rp_mode,
-            vision_enabled=vision_enabled
+            vision_enabled=vision_enabled,
+            allowed_modalities=allowed_modalities
         )
         cleaned_messages = engine.run_hooks("post_clean_messages", cleaned_messages, context)
 
@@ -1023,32 +1239,98 @@ def chat_completions():
             "Connection": "keep-alive"
         }
 
-        timeouts = (
-            engine.config.get("connect_timeout", 15),
-            engine.config.get("read_timeout", 300)
-        )
+        connect_timeout = engine.config.get("connect_timeout", 15)
+        read_timeout = engine.config.get("read_timeout", 300)
+        failover_enabled = bool(engine.config.get("auto_failover", True))
+        failover_timeout = int(engine.config.get("failover_first_byte_timeout", 60) or 60)
+        max_models = max(1, int(engine.config.get("failover_max_models", 3) or 1))
 
-        upstream = http_session.post(
-            f"{NVIDIA_BASE_URL}/chat/completions",
-            headers=headers,
-            json=safe_payload,
-            stream=is_stream,
-            timeout=timeouts
-        )
-        upstream.encoding = "utf-8"
+        # Build the failover candidate list: requested/active model first, then
+        # the next-fastest healthy models from the Auto-Best probe cache.
+        candidates = [model_name]
+        if failover_enabled and max_models > 1:
+            provider = getattr(engine, "failover_candidates_provider", None)
+            if callable(provider):
+                try:
+                    extras = provider(exclude=model_name, limit=max_models - 1) or []
+                    candidates.extend(m for m in extras if m and m != model_name)
+                except Exception as fo_err:
+                    print(f"[Failover Candidates Error]: {fo_err}")
+        candidates = candidates[:max_models]
 
-        # Automatic fallback if a specific NIM container rejects `chat_template_kwargs`
-        if upstream.status_code in [400, 422] and "chat_template_kwargs" in safe_payload:
-            upstream.close()
-            safe_payload.pop("chat_template_kwargs", None)
+        upstream = None
+        for attempt_index, candidate_model in enumerate(candidates):
+            safe_payload["model"] = candidate_model
+            attempt_timeouts = (
+                connect_timeout,
+                read_timeout if attempt_index == 0 else min(read_timeout, failover_timeout),
+            )
+
             upstream = http_session.post(
                 f"{NVIDIA_BASE_URL}/chat/completions",
                 headers=headers,
                 json=safe_payload,
                 stream=is_stream,
-                timeout=timeouts
+                timeout=attempt_timeouts
             )
             upstream.encoding = "utf-8"
+
+            # Automatic fallback if a specific NIM container rejects `chat_template_kwargs`
+            if upstream.status_code in [400, 422] and "chat_template_kwargs" in safe_payload:
+                upstream.close()
+                safe_payload.pop("chat_template_kwargs", None)
+                upstream = http_session.post(
+                    f"{NVIDIA_BASE_URL}/chat/completions",
+                    headers=headers,
+                    json=safe_payload,
+                    stream=is_stream,
+                    timeout=attempt_timeouts
+                )
+                upstream.encoding = "utf-8"
+
+            if upstream.status_code == 200:
+                model_name = candidate_model
+                break
+
+            # Non-retryable client errors (bad key / bad payload): failover cannot help
+            if upstream.status_code in [400, 401, 403, 404, 422]:
+                model_name = candidate_model
+                break
+
+            # Retryable failure (5xx / 408 / 429 / offline-timeout): mark & try the next model
+            err_brief = f"HTTP {upstream.status_code}"
+            try:
+                err_brief += f": {str(upstream.text)[:120]}"
+            except Exception:
+                pass
+            on_fail = getattr(engine, "on_model_failure", None)
+            if callable(on_fail):
+                try:
+                    on_fail(candidate_model, err_brief)
+                except Exception:
+                    pass
+
+            if attempt_index < len(candidates) - 1:
+                next_model = candidates[attempt_index + 1]
+                c = TermColors
+                now_str = time.strftime("%H:%M:%S")
+                print(
+                    f"{c.DIM}[{now_str}]{c.RESET} {c.BOLD}{c.YELLOW}⚠️ FAILOVER:{c.RESET} "
+                    f"{c.BOLD}{c.RED}{candidate_model}{c.RESET} failed "
+                    f"{c.YELLOW}({err_brief.splitlines()[0][:80]}){c.RESET} — "
+                    f"{c.BOLD}{c.GREEN}retrying with {next_model}{c.RESET}",
+                    flush=True
+                )
+                try:
+                    upstream.close()
+                except Exception:
+                    pass
+                continue
+
+            model_name = candidate_model
+
+        # Keep downstream logging/streaming consistent with the model actually used
+        context["model_name"] = model_name
 
         if upstream.status_code != 200:
             err_text = upstream.text
@@ -1207,7 +1489,10 @@ def engine_model_endpoint():
             vision=data.get("vision", True),
             thinking_capable=data.get("thinking_capable", True),
             tools_capable=data.get("tools_capable", True),
-            description=data.get("description", "")
+            description=data.get("description", ""),
+            input_modalities=data.get("input_modalities"),
+            output_modalities=data.get("output_modalities"),
+            video=data.get("video", False)
         )
         return jsonify({"status": "registered", "registry": engine.model_registry})
 
@@ -1274,7 +1559,7 @@ def engine_tokens_endpoint():
 # =====================================================================
 # STANDALONE SERVER ENTRYPOINT (Can also be imported by server.py)
 # =====================================================================
-def run_standalone_server(host="0.0.0.0", port=PORT, threaded=True):
+def run_standalone_server(host="127.0.0.1", port=PORT, threaded=True):
     c = TermColors
     print(f"{c.BOLD}{c.CYAN}" + "=" * 72 + f"{c.RESET}")
     print(f"{c.BOLD}{c.GREEN}🚀 UNIVERSAL NVIDIA NIM ENGINE (Vision + Coding + Chat + RP){c.RESET}")

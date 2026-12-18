@@ -22,7 +22,7 @@ RESET='\033[0m'
 echo -e "${GREEN}${BOLD}"
 echo " ╔═══════════════════════════════════════════════════════════════════╗"
 echo " ║                   ⚡ NVIDIAFKU by ai_sahil_                       ║"
-echo " ║       Universal NVIDIA NIM Dual-Stack HTTP/HTTPS & LAN Engine     ║"
+echo " ║            Localhost NVIDIA NIM API Engine (HTTP)                 ║"
 echo " ╚═══════════════════════════════════════════════════════════════════╝"
 echo -e "${RESET}"
 
@@ -48,14 +48,11 @@ if [ -n "${PREFIX:-}" ] && [[ "$PREFIX" == *"com.termux"* ]]; then
     IS_TERMUX=true
 fi
 
-# Ensure openssl-tool & python are present on Termux
+# Ensure python is present on Termux
 if [ "$IS_TERMUX" = true ]; then
     if ! command -v python3 &>/dev/null && ! command -v python &>/dev/null; then
         echo -e "${CYAN}Installing Python in Termux...${RESET}"
-        pkg update -y && pkg install -y python openssl-tool
-    fi
-    if ! command -v openssl &>/dev/null; then
-        pkg install -y openssl-tool 2>/dev/null || true
+        pkg update -y && pkg install -y python
     fi
 fi
 

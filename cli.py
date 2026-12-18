@@ -4,7 +4,7 @@ cli.py — Master Interactive Orchestrator for NVIDIAFKU Engine
 =============================================================
 Connects:
   1. nvidia_rp_cleaner.py  (Core Engine, Token Counters, API Key Store, Logs)
-  2. server.py             (Dual-Stack HTTP Port 5000 + HTTPS & LAN Server Port 8443)
+  2. server.py             (Localhost-Only HTTP Server on Port 5000)
   3. roleplay.py           (Roleplay Mode & Professional Mode Controller)
   4. model_switch.py       (Dynamic Model Catalog & Switcher)
   5. gui.py                (Auto-detecting Desktop TUI + Minimal Android Termux Mobile UI)
@@ -13,7 +13,9 @@ Features:
   - Auto-detects device: launches Minimal Mobile UI on Android Termux, and full
     Neon Cyberpunk Desktop TUI on Windows, macOS, and Linux PC
   - Built-in UI Switcher button in both interfaces ([M]/[6] on Desktop, [S] on Mobile)
-  - Auto-starts Dual-Stack HTTP/HTTPS & LAN Server in background with clean log capture
+  - Auto-starts Localhost-Only HTTP Server in background with clean log capture
+  - Auto-Best Model Mode: probes every catalog model and routes requests to the
+    fastest healthy one (manual switching always stays available)
   - Auto-generates & updates `.env` for `NVIDIA_API_KEY` + live NVIDIA API verification
 """
 
@@ -289,6 +291,13 @@ def bootstrap_cli():
             server_module.print_server_banner = orig_banner
 
         model_switch_module.sync_catalog_to_engine()
+
+        # Restore the Auto-Best model preference and warm up health probing
+        saved_prefs = config_store.load_preferences()
+        if isinstance(saved_prefs.get("auto_select_model"), bool):
+            engine.update_config({"auto_select_model": saved_prefs["auto_select_model"]})
+            if saved_prefs["auto_select_model"]:
+                model_switch_module.request_background_health_check()
 
         # Pass shared state context into gui.py's auto-detecting UI orchestrator
         ui_context = {

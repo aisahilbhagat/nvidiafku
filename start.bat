@@ -11,7 +11,7 @@ title NVIDIAFKU by ai_sahil_ (NVIDIA NIM Engine)
 echo.
 echo  ======================================================================
 echo                        NVIDIAFKU by ai_sahil_
-echo         Universal NVIDIA NIM Dual-Stack HTTP/HTTPS ^& LAN Engine
+echo              Localhost NVIDIA NIM API Engine (HTTP)
 echo  ======================================================================
 echo.
 

@@ -4,12 +4,12 @@ gui.py — Dual-Form-Factor Terminal UI Engine (Desktop TUI + Minimal Android Te
 ======================================================================================
 Provides two distinct, hot-swappable interfaces:
   1. DESKTOP UI ("desktop") — Full Neon Cyberpunk TUI for Windows, macOS, and Linux PC
-     (Includes full ASCII glitch art, LAN + Localhost URLs, 5-option Command Center, arrow + key nav)
+     (Includes full ASCII glitch art, Localhost URL, 5-option Command Center, arrow + key nav)
   2. MOBILE UI  ("mobile")  — Ultra-minimal, narrow-width form-factor UI crafted specifically
      for Android Termux portrait screens:
        - Minimal 1-line branding ("⚡ NVIDIAFKU • ai_sahil_")
        - Localhost URL only (`http://127.0.0.1:5000/v1`)
-       - Concise 1-character number/alphabet navigation ([1] API, [2] Mode, [3] Logs, [S] Switch UI, [Q] Quit)
+       - Concise 1-character number/alphabet navigation ([1] API, [2] Mode, [3] Logs, [4] Best Model, [S] Switch UI, [Q] Quit)
        - Zero clutter, zero horizontal wrapping on phone screens
 """
 
@@ -408,6 +408,85 @@ def mobile_screen_logs(ctx: dict):
             live_log_buffer.clear()
 
 
+def mobile_screen_auto_model(ctx: dict):
+    """Minimal Termux Auto-Best model & health screen using numbers/alphabets."""
+    engine = ctx["engine"]
+    model_switch_module = ctx["model_switch_module"]
+    server_module = ctx["server_module"]
+    roleplay_module = ctx["roleplay_module"]
+    config_store = ctx["config_store"]
+    is_valid_nvapi_key = ctx["is_valid_nvapi_key"]
+
+    msg = ""
+    while True:
+        sys.stdout.write(UI.CLEAR_SCREEN + UI.HIDE_CURSOR)
+        print(render_mobile_header(server_module, roleplay_module, config_store, engine, is_valid_nvapi_key))
+
+        auto_on = bool(engine.config.get("auto_select_model", False))
+        health = model_switch_module.get_model_health(refresh=False)
+        results = health.get("results", {})
+        best = health.get("best_model")
+
+        print(f"\n {UI.BOLD}{UI.WHITE}[4] AUTO-BEST MODEL{UI.RESET}")
+        state_txt = (
+            f"{UI.NEON_GREEN}AUTO — fastest healthy{UI.RESET}"
+            if auto_on else f"{UI.GRAY}MANUAL — you pick{UI.RESET}"
+        )
+        print(f" {UI.GRAY}Mode  :{UI.RESET} {state_txt}")
+        print(f" {UI.GRAY}Active:{UI.RESET} {UI.CYBER_CYAN}{(engine.config.get('active_model') or '').split('/')[-1]}{UI.RESET}")
+
+        print(f"\n {UI.BOLD}{UI.WHITE}MODEL HEALTH{UI.RESET} {UI.DIM}(1-token ping){UI.RESET}")
+        if not results:
+            print(f" {UI.DIM}{UI.GRAY}Not probed yet — press R{UI.RESET}")
+        for m in model_switch_module.get_available_models():
+            h = results.get(m["id"])
+            short = m["id"].split("/")[-1]
+            max_len = max(10, get_mobile_width() - 14)
+            if len(short) > max_len:
+                short = short[:max_len - 3] + "..."
+            if h is None:
+                badge = f"{UI.GRAY}?{UI.RESET}"
+            elif h.get("ok"):
+                badge = f"{UI.SOFT_GREEN}{h.get('latency_ms')}ms{UI.RESET}"
+            else:
+                badge = f"{UI.NEON_RED}✖{UI.RESET}"
+            star = f" {UI.AMBER_GOLD}★{UI.RESET}" if m["id"] == best else ""
+            print(f" {short} {badge}{star}")
+
+        if msg:
+            print(f"\n {msg}")
+
+        print(f"\n {UI.BOLD}{UI.NEON_GREEN}[T]{UI.RESET} Toggle Auto-Best")
+        print(f" {UI.BOLD}{UI.CYBER_CYAN}[R]{UI.RESET} Run Health Check")
+        print(f" {UI.BOLD}{UI.GRAY}[B]{UI.RESET} Back")
+        sys.stdout.write(f"\n {UI.BOLD}{UI.WHITE}Select (T/R/B): {UI.RESET}")
+        sys.stdout.flush()
+
+        k = read_key()
+        if k in ("b", "B", "q", "Q", "ESC", "0"):
+            return
+        elif k in ("t", "T"):
+            new_state = not auto_on
+            if new_state:
+                print(f"\n {UI.CYBER_CYAN}Probing models...{UI.RESET}", flush=True)
+            result = model_switch_module.set_auto_mode(new_state, run_check=new_state)
+            if new_state and result.get("health_status") == "no_api_key":
+                msg = f"{UI.NEON_RED}✖ Set API key first!{UI.RESET}"
+            elif new_state:
+                best_id = (result.get("best_model") or "?").split("/")[-1]
+                msg = f"{UI.NEON_GREEN}✔ AUTO ON — using {best_id}{UI.RESET}"
+            else:
+                msg = f"{UI.GRAY}✔ MANUAL mode active{UI.RESET}"
+        elif k in ("r", "R"):
+            print(f"\n {UI.CYBER_CYAN}Probing all models...{UI.RESET}", flush=True)
+            report = model_switch_module.run_health_check(force=True)
+            if report.get("status") == "no_api_key":
+                msg = f"{UI.NEON_RED}✖ Set API key first!{UI.RESET}"
+            else:
+                best_id = (report.get("best_model") or "?").split("/")[-1]
+                msg = f"{UI.NEON_GREEN}✔ Done — fastest: {best_id}{UI.RESET}"
+
+
 def run_mobile_dashboard(ctx: dict) -> str:
     """
     Runs the minimal Android Termux CLI loop.
@@ -436,8 +515,11 @@ def run_mobile_dashboard(ctx: dict) -> str:
         print(f"\n {UI.BOLD}{UI.WHITE}[1 / A]{UI.RESET} Update API Key  {api_tag}")
         print(f" {UI.BOLD}{UI.WHITE}[2 / M]{UI.RESET} Change AI Mode  {UI.CYBER_CYAN}[{mode_str}]{UI.RESET}")
         print(f" {UI.BOLD}{UI.WHITE}[3 / L]{UI.RESET} Live Logs       {UI.GRAY}[{len(live_log_buffer)} | {tok['last_response_output_tokens']}t]{UI.RESET}")
+        auto_on = bool(engine.config.get("auto_select_model", False))
+        auto_tag = f"{UI.NEON_GREEN}[AUTO]{UI.RESET}" if auto_on else f"{UI.GRAY}[MANUAL]{UI.RESET}"
+        print(f" {UI.BOLD}{UI.WHITE}[4 / H]{UI.RESET} Best Model      {auto_tag}")
         print(f"\n {UI.BOLD}{UI.AMBER_GOLD}[S]{UI.RESET} {UI.GRAY}Switch to PC CLI{UI.RESET}   {UI.BOLD}{UI.NEON_RED}[Q]{UI.RESET} {UI.GRAY}Quit{UI.RESET}")
-        sys.stdout.write(f"\n {UI.BOLD}{UI.NEON_GREEN}❯ {UI.RESET}{UI.GRAY}Press 1-3, A/M/L, S, Q:{UI.RESET} ")
+        sys.stdout.write(f"\n {UI.BOLD}{UI.NEON_GREEN}❯ {UI.RESET}{UI.GRAY}Press 1-4, A/M/L/H, S, Q:{UI.RESET} ")
         sys.stdout.flush()
 
         key = read_key()
@@ -447,6 +529,8 @@ def run_mobile_dashboard(ctx: dict) -> str:
             mobile_screen_change_mode(ctx)
         elif key in ("3", "l", "L"):
             mobile_screen_logs(ctx)
+        elif key in ("4", "h", "H"):
+            mobile_screen_auto_model(ctx)
         elif key in ("s", "S"):
             return "switch_desktop"
         elif key in ("q", "Q"):
@@ -512,7 +596,7 @@ def play_startup_glitch_animation(duration=1.65):
             lines_out.append(
                 f"\n   {UI.BOLD}{UI.NEON_GREEN}⚡ NVIDIA{UI.NEON_RED}FKU{UI.RESET} "
                 f"{UI.BOLD}{UI.NEON_RED}by {UI.NEON_GREEN}ai_sahil_{UI.RESET} "
-                f"{UI.DIM}{UI.GRAY}— Universal NVIDIA NIM Dual-Stack HTTP/HTTPS & LAN Engine{UI.RESET}      "
+                f"{UI.DIM}{UI.GRAY}— Localhost NVIDIA NIM API Engine{UI.RESET}      "
             )
 
         sys.stdout.write("\n".join(lines_out) + "\n")
@@ -523,7 +607,7 @@ def play_startup_glitch_animation(duration=1.65):
 def render_static_header(server_module, roleplay_module, glitch_variant=0) -> str:
     """
     Renders the top 'NVIDIAFKU by ai_sahil_' header in Neon Green & Red with subtle
-    cyberpunk glitch styling and the Localhost / LAN URLs immediately below it.
+    cyberpunk glitch styling and the Localhost URL immediately below it.
     """
     w = get_term_width()
     out = []
@@ -566,32 +650,20 @@ def render_static_header(server_module, roleplay_module, glitch_variant=0) -> st
 
     out.append(f"{UI.NEON_GREEN}╠{'─' * (w - 2)}╣{UI.RESET}")
 
-    # ─── URL DISPLAY BLOCK (Localhost + LAN URL or OFFLINE) ───
+    # ─── URL DISPLAY BLOCK (Localhost only) ───
     net_info = server_module.get_network_status(refresh=False)
-    https_port = net_info.get("https_port", 8443)
     http_port = net_info.get("http_port", 5000)
-    lan_ip = net_info.get("lan_ip", "127.0.0.1")
 
     localhost_str = (
         f"{UI.BOLD}{UI.NEON_GREEN}http://localhost:{http_port}/v1{UI.RESET} "
-        f"{UI.DIM}{UI.GRAY}(& https://localhost:{https_port}/v1){UI.RESET}"
+        f"{UI.DIM}{UI.GRAY}(& http://127.0.0.1:{http_port}/v1){UI.RESET}"
     )
-    if lan_ip and lan_ip != "127.0.0.1":
-        lan_display = (
-            f"{UI.BOLD}{UI.NEON_GREEN}https://{lan_ip}:{https_port}/v1{UI.RESET} "
-            f"{UI.DIM}{UI.GRAY}(& http://{lan_ip}:{http_port}/v1){UI.RESET}"
-        )
-    else:
-        lan_display = f"{UI.BOLD}{UI.NEON_RED}OFFLINE{UI.RESET} {UI.DIM}{UI.GRAY}(No Wi-Fi / LAN network detected){UI.RESET}"
 
     row_local = f"  {UI.BOLD}{UI.CYBER_CYAN}🏠 Localhost URL :{UI.RESET} {localhost_str}"
-    row_lan   = f"  {UI.BOLD}{UI.CYBER_CYAN}📡 LAN Wi-Fi URL :{UI.RESET} {lan_display}"
 
     pad_local = max(0, (w - 2) - visible_len(row_local))
-    pad_lan   = max(0, (w - 2) - visible_len(row_lan))
 
     out.append(f"{UI.NEON_GREEN}║{UI.RESET}{row_local}{' ' * pad_local}{UI.NEON_RED}║{UI.RESET}")
-    out.append(f"{UI.NEON_GREEN}║{UI.RESET}{row_lan}{' ' * pad_lan}{UI.NEON_RED}║{UI.RESET}")
     out.append(f"{UI.NEON_RED}╚{border_bar}╝{UI.RESET}")
 
     return "\n".join(out)
@@ -861,6 +933,7 @@ def screen_models_catalog(ctx: dict):
     server_module = ctx["server_module"]
     roleplay_module = ctx["roleplay_module"]
     model_switch_module = ctx["model_switch_module"]
+    engine = ctx["engine"]
 
     while True:
         models = model_switch_module.get_available_models()
@@ -872,6 +945,24 @@ def screen_models_catalog(ctx: dict):
         print(f"\n  {UI.BOLD}{UI.WHITE}🤖 OPTION 3 — AVAILABLE NVIDIA MODELS{UI.RESET}")
         print(f"  {UI.GRAY}{'─' * (w - 4)}{UI.RESET}\n")
 
+        auto_on = bool(engine.config.get("auto_select_model", False))
+        health = model_switch_module.get_model_health(refresh=False)
+        health_results = health.get("results", {})
+        best_model = health.get("best_model")
+        last_check = health.get("last_check_seconds_ago")
+
+        auto_state = (
+            f"{UI.BOLD}{UI.NEON_GREEN}ON{UI.RESET} {UI.DIM}{UI.GRAY}(fastest healthy model auto-selected){UI.RESET}"
+            if auto_on
+            else f"{UI.BOLD}{UI.GRAY}OFF{UI.RESET} {UI.DIM}{UI.GRAY}(manual selection){UI.RESET}"
+        )
+        print(f"  {UI.BOLD}{UI.AMBER_GOLD}⚡ AUTO-BEST MODE :{UI.RESET} {auto_state}")
+        if health_results:
+            age_txt = f"{int(last_check)}s ago" if last_check is not None else "just now"
+            healthy_n = sum(1 for r in health_results.values() if r.get("ok"))
+            print(f"  {UI.DIM}{UI.GRAY}Last probe: {age_txt} • {healthy_n}/{len(health_results)} models healthy{UI.RESET}")
+        print()
+
         for idx, m in enumerate(models):
             is_sel = (idx == sel)
             is_act = m.get("is_active", False)
@@ -880,12 +971,25 @@ def screen_models_catalog(ctx: dict):
             name_col = f"{UI.BOLD}{UI.NEON_GREEN}" if is_sel else f"{UI.BOLD}{UI.WHITE}"
             bg_prefix = UI.BG_SELECT if is_sel else ""
 
-            print(f"  {pointer} {bg_prefix}{name_col}[{m['index']}] {m['name']}{UI.RESET} {UI.DIM}({m['id']}){UI.RESET}{active_badge}")
+            probe = health_results.get(m["id"])
+            if probe is None:
+                latency_badge = f"{UI.DIM}{UI.GRAY}? not probed{UI.RESET}"
+            elif probe.get("ok"):
+                latency_badge = f"{UI.SOFT_GREEN}⚡ {probe.get('latency_ms')}ms{UI.RESET}"
+            else:
+                err_short = str(probe.get("error") or "failed").split(":")[0][:18]
+                latency_badge = f"{UI.NEON_RED}✖ {err_short}{UI.RESET}"
+            best_badge = f" {UI.BOLD}{UI.AMBER_GOLD}★ BEST{UI.RESET}" if m["id"] == best_model else ""
+
+            print(f"  {pointer} {bg_prefix}{name_col}[{m['index']}] {m['name']}{UI.RESET} {UI.DIM}({m['id']}){UI.RESET}{active_badge} {latency_badge}{best_badge}")
+            in_mods = ", ".join(x.capitalize() for x in (m.get("input_modalities") or ["text"]))
+            out_mods = ", ".join(x.capitalize() for x in (m.get("output_modalities") or ["text"]))
+            print(f"      {UI.DIM}{UI.GRAY}Input: {in_mods} → Output: {out_mods}{UI.RESET}")
 
         if notice:
             print(f"\n  {notice}")
 
-        print(f"\n  {UI.GRAY}Use {UI.WHITE}[↑/↓]{UI.GRAY} to select, {UI.WHITE}[Enter]{UI.GRAY} to activate, {UI.WHITE}[A]{UI.GRAY} to add model, or {UI.WHITE}[Esc / B]{UI.GRAY} to go back.{UI.RESET}")
+        print(f"\n  {UI.GRAY}Use {UI.WHITE}[↑/↓]{UI.GRAY} select, {UI.WHITE}[Enter]{UI.GRAY} activate, {UI.WHITE}[A]{UI.GRAY} add, {UI.WHITE}[T]{UI.GRAY} toggle Auto-Best, {UI.WHITE}[H]{UI.GRAY} run health check, {UI.WHITE}[Esc / B]{UI.GRAY} back.{UI.RESET}")
         sys.stdout.flush()
 
         key = read_key()
@@ -899,6 +1003,42 @@ def screen_models_catalog(ctx: dict):
             sel = int(key) - 1
             res = model_switch_module.switch_model(models[sel]["id"])
             notice = f"{UI.BOLD}{UI.NEON_GREEN}✔ Active model switched to: {res['active_model']}{UI.RESET}"
+            if res.get("auto_select_disabled"):
+                notice += f" {UI.DIM}{UI.GRAY}(Auto-Best OFF — manual pick){UI.RESET}"
+        elif key in ("t", "T"):
+            new_state = not bool(engine.config.get("auto_select_model", False))
+            sys.stdout.write(UI.SHOW_CURSOR)
+            print(f"\n  {UI.CYBER_CYAN}{'Probing all models & selecting the best...' if new_state else 'Disabling Auto-Best mode...'}{UI.RESET}", flush=True)
+            result = model_switch_module.set_auto_mode(new_state, run_check=new_state)
+            if new_state:
+                if result.get("health_status") == "completed":
+                    best_id = result.get("best_model") or "?"
+                    sel_res = result.get("selection") or {}
+                    notice = (
+                        f"{UI.BOLD}{UI.NEON_GREEN}✔ Auto-Best ON — probed {len(health_results) if health_results else '?'} models, "
+                        f"using {best_id}{UI.RESET}"
+                    )
+                    if sel_res.get("switched"):
+                        notice += f"\n  {UI.DIM}{UI.GRAY}Switched: {sel_res.get('previous_model')} → {sel_res.get('active_model')}{UI.RESET}"
+                elif result.get("health_status") == "no_api_key":
+                    notice = f"{UI.BOLD}{UI.NEON_RED}✖ {result.get('message')}{UI.RESET}"
+                else:
+                    notice = f"{UI.BOLD}{UI.AMBER_GOLD}⚡ Auto-Best ON — will pick the best model on your next request.{UI.RESET}"
+            else:
+                notice = f"{UI.BOLD}{UI.GRAY}Auto-Best OFF — manual model selection active.{UI.RESET}"
+        elif key in ("h", "H"):
+            print(f"\n  {UI.CYBER_CYAN}Probing all models (1-token ping each)...{UI.RESET}", flush=True)
+            report = model_switch_module.run_health_check(force=True)
+            if report.get("status") == "no_api_key":
+                notice = f"{UI.BOLD}{UI.NEON_RED}✖ {report.get('message')}{UI.RESET}"
+            else:
+                best = report.get("best_model") or "?"
+                healthy_n = report.get("healthy", 0)
+                total = report.get("probed", 0)
+                notice = (
+                    f"{UI.BOLD}{UI.NEON_GREEN}✔ Health check done — {healthy_n}/{total} healthy. "
+                    f"Fastest: {best}{UI.RESET}"
+                )
         elif key in ("a", "A"):
             sys.stdout.write(UI.SHOW_CURSOR)
             print(f"\n  {UI.BOLD}{UI.NEON_GREEN}❯ Enter NVIDIA Model ID (e.g. deepseek-ai/deepseek-r1): {UI.RESET}", end="", flush=True)
@@ -909,11 +1049,15 @@ def screen_models_catalog(ctx: dict):
             sys.stdout.write(UI.HIDE_CURSOR)
             if new_id:
                 model_switch_module.add_model_at_runtime(new_id)
-                model_switch_module.switch_model(new_id)
+                res = model_switch_module.switch_model(new_id)
                 notice = f"{UI.BOLD}{UI.NEON_GREEN}✔ Added & switched to '{new_id}'!{UI.RESET}"
+                if res.get("auto_select_disabled"):
+                    notice += f" {UI.DIM}{UI.GRAY}(Auto-Best OFF — manual pick){UI.RESET}"
         elif key in ("ENTER", "RIGHT") and models:
             res = model_switch_module.switch_model(models[sel]["id"])
             notice = f"{UI.BOLD}{UI.NEON_GREEN}✔ Active model switched to: {res['active_model']}{UI.RESET}"
+            if res.get("auto_select_disabled"):
+                notice += f" {UI.DIM}{UI.GRAY}(Auto-Best OFF — manual pick){UI.RESET}"
 
 
 def screen_connection_mode(ctx: dict):
@@ -924,10 +1068,7 @@ def screen_connection_mode(ctx: dict):
     live_log_buffer = ctx["live_log_buffer"]
 
     net = server_module.get_network_status(refresh=True)
-    https_port = net.get("https_port", 8443)
     http_port = net.get("http_port", 5000)
-    lan_ip = net.get("lan_ip", "127.0.0.1")
-    has_lan = (lan_ip and lan_ip != "127.0.0.1")
 
     while True:
         sys.stdout.write("\033[H" + UI.HIDE_CURSOR)
@@ -940,12 +1081,9 @@ def screen_connection_mode(ctx: dict):
         out.append(f"{UI.NEON_GREEN}╠{'─' * (w - 2)}╣{UI.RESET}")
 
         url_rows = [
-            (f"{UI.BOLD}{UI.NEON_GREEN}Local Chat (No SSL Warn){UI.RESET}", f"{UI.NEON_GREEN}http://localhost:{http_port}/v1/chat/completions{UI.RESET}"),
-            (f"{UI.BOLD}{UI.CYBER_CYAN}Local Chat (HTTPS)      {UI.RESET}", f"{UI.NEON_GREEN}https://localhost:{https_port}/v1/chat/completions{UI.RESET}"),
-            (f"{UI.BOLD}{UI.CYBER_CYAN}LAN Chat (HTTPS / HTTP) {UI.RESET}", f"{UI.NEON_GREEN}https://{lan_ip}:{https_port}/v1/chat/completions{UI.RESET}" if has_lan else f"{UI.NEON_RED}OFFLINE{UI.RESET}"),
-            (f"{UI.BOLD}{UI.AMBER_GOLD}Test Models (No Warn)   {UI.RESET}", f"{UI.WHITE}http://localhost:{http_port}/v1/models{UI.RESET}"),
-            (f"{UI.BOLD}{UI.AMBER_GOLD}Test Models (HTTPS)     {UI.RESET}", f"{UI.WHITE}https://localhost:{https_port}/v1/models{UI.RESET}"),
-            (f"{UI.BOLD}{UI.PURPLE_GLOW}LAN Mobile Root CA Cert {UI.RESET}", f"{UI.WHITE}http://{lan_ip}:{http_port}/cert.crt{UI.RESET}" if has_lan else f"{UI.WHITE}http://localhost:{http_port}/cert.crt{UI.RESET}"),
+            (f"{UI.BOLD}{UI.NEON_GREEN}Local Chat (localhost)  {UI.RESET}", f"{UI.NEON_GREEN}http://localhost:{http_port}/v1/chat/completions{UI.RESET}"),
+            (f"{UI.BOLD}{UI.CYBER_CYAN}Local Chat (127.0.0.1)  {UI.RESET}", f"{UI.NEON_GREEN}http://127.0.0.1:{http_port}/v1/chat/completions{UI.RESET}"),
+            (f"{UI.BOLD}{UI.AMBER_GOLD}Test Models (localhost) {UI.RESET}", f"{UI.WHITE}http://localhost:{http_port}/v1/models{UI.RESET}"),
         ]
         for label, val in url_rows:
             line_s = f"  {label} : {val}"
@@ -974,12 +1112,12 @@ def screen_connection_mode(ctx: dict):
         out.append(f"  {UI.GRAY}{'─' * (w - 4)}{UI.RESET}")
 
         if not live_log_buffer:
-            out.append(f"  {UI.DIM}{UI.GRAY}Waiting for incoming requests on http://localhost:{http_port}/v1 or https://localhost:{https_port}/v1 ...{UI.RESET}")
+            out.append(f"  {UI.DIM}{UI.GRAY}Waiting for incoming requests on http://localhost:{http_port}/v1 ...{UI.RESET}")
         else:
             for log_entry in list(live_log_buffer)[-14:]:
                 out.append(f"  {log_entry}")
 
-        out.append(f"\n  {UI.GRAY}Press {UI.BOLD}{UI.WHITE}[C]{UI.RESET}{UI.GRAY} to clear logs, {UI.BOLD}{UI.WHITE}[R]{UI.RESET}{UI.GRAY} to refresh LAN IP, or {UI.BOLD}{UI.WHITE}[Esc / B / Enter]{UI.RESET}{UI.GRAY} to return to main menu.{UI.RESET}   ")
+        out.append(f"\n  {UI.GRAY}Press {UI.BOLD}{UI.WHITE}[C]{UI.RESET}{UI.GRAY} to clear logs, {UI.BOLD}{UI.WHITE}[R]{UI.RESET}{UI.GRAY} to refresh NVIDIA status, or {UI.BOLD}{UI.WHITE}[Esc / B / Enter]{UI.RESET}{UI.GRAY} to return to main menu.{UI.RESET}   ")
 
         sys.stdout.write(UI.CLEAR_SCREEN + "\n".join(out) + "\n")
         sys.stdout.flush()
@@ -991,8 +1129,7 @@ def screen_connection_mode(ctx: dict):
             live_log_buffer.clear()
         elif key_pressed in ("r", "R"):
             net = server_module.get_network_status(refresh=True)
-            lan_ip = net.get("lan_ip", "127.0.0.1")
-            has_lan = (lan_ip and lan_ip != "127.0.0.1")
+            http_port = net.get("http_port", 5000)
 
 
 def screen_gemini_future(ctx: dict):
@@ -1049,6 +1186,7 @@ def run_desktop_dashboard(ctx: dict) -> str:
         default_mode = (config_store.get_saved_default_mode() or "roleplay").upper()
         active_model = model_switch_module.get_active_model()
         total_models = len(model_switch_module.get_available_models())
+        auto_mode_on = bool(engine.config.get("auto_select_model", False))
         tok_stats = engine.get_token_stats()
 
         menu_items = [
@@ -1070,7 +1208,10 @@ def run_desktop_dashboard(ctx: dict) -> str:
                 "num": "3",
                 "title": "Available Models & Switcher",
                 "color": UI.WHITE,
-                "badge": f"{UI.BOLD}{UI.PURPLE_GLOW}[{active_model.split('/')[-1]}]{UI.RESET} {UI.DIM}({total_models}){UI.RESET}",
+                "badge": (
+                    f"{UI.BOLD}{UI.PURPLE_GLOW}[{active_model.split('/')[-1]}]{UI.RESET} {UI.DIM}({total_models}){UI.RESET}"
+                    + (f" {UI.BOLD}{UI.AMBER_GOLD}[AUTO-BEST]{UI.RESET}" if auto_mode_on else "")
+                ),
                 "action": lambda: screen_models_catalog(ctx),
             },
             {
