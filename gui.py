@@ -409,7 +409,7 @@ def mobile_screen_logs(ctx: dict):
 
 
 def mobile_screen_auto_model(ctx: dict):
-    """Minimal Termux Auto-Best model & health screen using numbers/alphabets."""
+    """Minimal Termux model selection: [1] Auto-Best (default) + one numbered option per model."""
     engine = ctx["engine"]
     model_switch_module = ctx["model_switch_module"]
     server_module = ctx["server_module"]
@@ -422,26 +422,24 @@ def mobile_screen_auto_model(ctx: dict):
         sys.stdout.write(UI.CLEAR_SCREEN + UI.HIDE_CURSOR)
         print(render_mobile_header(server_module, roleplay_module, config_store, engine, is_valid_nvapi_key))
 
+        models = model_switch_module.get_available_models()
+        total_options = len(models) + 1
         auto_on = bool(engine.config.get("auto_select_model", False))
         health = model_switch_module.get_model_health(refresh=False)
         results = health.get("results", {})
         best = health.get("best_model")
+        active_id = engine.config.get("active_model") or ""
 
-        print(f"\n {UI.BOLD}{UI.WHITE}[4] AUTO-BEST MODEL{UI.RESET}")
-        state_txt = (
-            f"{UI.NEON_GREEN}AUTO — fastest healthy{UI.RESET}"
-            if auto_on else f"{UI.GRAY}MANUAL — you pick{UI.RESET}"
-        )
-        print(f" {UI.GRAY}Mode  :{UI.RESET} {state_txt}")
-        print(f" {UI.GRAY}Active:{UI.RESET} {UI.CYBER_CYAN}{(engine.config.get('active_model') or '').split('/')[-1]}{UI.RESET}")
+        print(f"\n {UI.BOLD}{UI.WHITE}[4] SELECT MODEL{UI.RESET}")
+        print(f" {UI.DIM}{UI.GRAY}[1] = Auto-Best (default) • [2+] = specific model{UI.RESET}")
 
-        print(f"\n {UI.BOLD}{UI.WHITE}MODEL HEALTH{UI.RESET} {UI.DIM}(1-token ping){UI.RESET}")
-        if not results:
-            print(f" {UI.DIM}{UI.GRAY}Not probed yet — press R{UI.RESET}")
-        for m in model_switch_module.get_available_models():
+        auto_mark = f" {UI.BG_GREEN_BADGE}●{UI.RESET}" if auto_on else ""
+        print(f"\n {UI.BOLD}{UI.AMBER_GOLD}[1]{UI.RESET} ⚡ AUTO-BEST{UI.DIM}{UI.GRAY} (fastest healthy){UI.RESET}{auto_mark}")
+
+        max_len = max(10, get_mobile_width() - 14)
+        for idx, m in enumerate(models):
             h = results.get(m["id"])
             short = m["id"].split("/")[-1]
-            max_len = max(10, get_mobile_width() - 14)
             if len(short) > max_len:
                 short = short[:max_len - 3] + "..."
             if h is None:
@@ -451,32 +449,21 @@ def mobile_screen_auto_model(ctx: dict):
             else:
                 badge = f"{UI.NEON_RED}✖{UI.RESET}"
             star = f" {UI.AMBER_GOLD}★{UI.RESET}" if m["id"] == best else ""
-            print(f" {short} {badge}{star}")
+            is_act = (m["id"] == active_id and not auto_on)
+            mark = f" {UI.BG_GREEN_BADGE}●{UI.RESET}" if is_act else ""
+            print(f" {UI.BOLD}{UI.WHITE}[{idx + 2}]{UI.RESET} {short} {badge}{star}{mark}")
 
         if msg:
             print(f"\n {msg}")
 
-        print(f"\n {UI.BOLD}{UI.NEON_GREEN}[T]{UI.RESET} Toggle Auto-Best")
-        print(f" {UI.BOLD}{UI.CYBER_CYAN}[R]{UI.RESET} Run Health Check")
+        print(f"\n {UI.BOLD}{UI.NEON_GREEN}[1-{total_options}]{UI.RESET} {UI.GRAY}Select{UI.RESET}   {UI.BOLD}{UI.CYBER_CYAN}[R]{UI.RESET} {UI.GRAY}Health Check{UI.RESET}")
         print(f" {UI.BOLD}{UI.GRAY}[B]{UI.RESET} Back")
-        sys.stdout.write(f"\n {UI.BOLD}{UI.WHITE}Select (T/R/B): {UI.RESET}")
+        sys.stdout.write(f"\n {UI.BOLD}{UI.WHITE}Select (1-{total_options}/R/B): {UI.RESET}")
         sys.stdout.flush()
 
         k = read_key()
         if k in ("b", "B", "q", "Q", "ESC", "0"):
             return
-        elif k in ("t", "T"):
-            new_state = not auto_on
-            if new_state:
-                print(f"\n {UI.CYBER_CYAN}Probing models...{UI.RESET}", flush=True)
-            result = model_switch_module.set_auto_mode(new_state, run_check=new_state)
-            if new_state and result.get("health_status") == "no_api_key":
-                msg = f"{UI.NEON_RED}✖ Set API key first!{UI.RESET}"
-            elif new_state:
-                best_id = (result.get("best_model") or "?").split("/")[-1]
-                msg = f"{UI.NEON_GREEN}✔ AUTO ON — using {best_id}{UI.RESET}"
-            else:
-                msg = f"{UI.GRAY}✔ MANUAL mode active{UI.RESET}"
         elif k in ("r", "R"):
             print(f"\n {UI.CYBER_CYAN}Probing all models...{UI.RESET}", flush=True)
             report = model_switch_module.run_health_check(force=True)
@@ -485,6 +472,25 @@ def mobile_screen_auto_model(ctx: dict):
             else:
                 best_id = (report.get("best_model") or "?").split("/")[-1]
                 msg = f"{UI.NEON_GREEN}✔ Done — fastest: {best_id}{UI.RESET}"
+        elif k and k.isdigit() and 1 <= int(k) <= total_options:
+            chosen = int(k)
+            if chosen == 1:
+                if auto_on:
+                    msg = f"{UI.AMBER_GOLD}⚡ Auto-Best already active{UI.RESET}"
+                else:
+                    print(f"\n {UI.CYBER_CYAN}Probing models...{UI.RESET}", flush=True)
+                    result = model_switch_module.set_auto_mode(True)
+                    if result.get("health_status") == "no_api_key":
+                        msg = f"{UI.NEON_RED}✖ Set API key first!{UI.RESET}"
+                    else:
+                        using = (result.get("active_model") or result.get("best_model") or "?").split("/")[-1]
+                        msg = f"{UI.NEON_GREEN}✔ AUTO ON — using {using}{UI.RESET}"
+            else:
+                m = models[chosen - 2]
+                res = model_switch_module.switch_model(m["id"])
+                msg = f"{UI.NEON_GREEN}✔ {m['name']} selected{UI.RESET}"
+                if res.get("auto_select_disabled"):
+                    msg += f" {UI.GRAY}(Auto-Best OFF){UI.RESET}"
 
 
 def run_mobile_dashboard(ctx: dict) -> str:
@@ -928,21 +934,40 @@ def screen_change_mode(ctx: dict):
 
 def screen_models_catalog(ctx: dict):
     w = get_term_width()
-    sel = 0
+    sel = 0  # 0 = Auto-Best option, 1..N = specific models
     notice = ""
     server_module = ctx["server_module"]
     roleplay_module = ctx["roleplay_module"]
     model_switch_module = ctx["model_switch_module"]
     engine = ctx["engine"]
 
+    def activate_option(option_index):
+        """Activates option 0 (Auto-Best) or options 1..N (specific models). Returns a notice."""
+        if option_index == 0:
+            if bool(engine.config.get("auto_select_model", False)):
+                best = model_switch_module.get_model_health(refresh=False).get("best_model") or engine.config.get("active_model", "")
+                return f"{UI.BOLD}{UI.AMBER_GOLD}⚡ Auto-Best is already active — using {best}{UI.RESET}"
+            result = model_switch_module.set_auto_mode(True)
+            if result.get("health_status") == "no_api_key":
+                return f"{UI.BOLD}{UI.NEON_RED}✖ {result.get('message')}{UI.RESET}"
+            using = result.get("active_model") or result.get("best_model") or "?"
+            return f"{UI.BOLD}{UI.NEON_GREEN}✔ AUTO-BEST ON — now using {using}{UI.RESET}"
+        m = models[option_index - 1]
+        res = model_switch_module.switch_model(m["id"])
+        note = f"{UI.BOLD}{UI.NEON_GREEN}✔ Model selected: [{option_index + 1}] {m['name']}{UI.RESET}"
+        if res.get("auto_select_disabled"):
+            note += f" {UI.DIM}{UI.GRAY}(Auto-Best OFF — manual pick){UI.RESET}"
+        return note
+
     while True:
         models = model_switch_module.get_available_models()
-        if sel >= len(models):
-            sel = max(0, len(models) - 1)
+        total_options = len(models) + 1
+        if sel >= total_options:
+            sel = total_options - 1
 
         sys.stdout.write(UI.CLEAR_SCREEN + UI.HIDE_CURSOR)
         print(render_static_header(server_module, roleplay_module))
-        print(f"\n  {UI.BOLD}{UI.WHITE}🤖 OPTION 3 — AVAILABLE NVIDIA MODELS{UI.RESET}")
+        print(f"\n  {UI.BOLD}{UI.WHITE}🤖 OPTION 3 — SELECT MODEL{UI.RESET}")
         print(f"  {UI.GRAY}{'─' * (w - 4)}{UI.RESET}\n")
 
         auto_on = bool(engine.config.get("auto_select_model", False))
@@ -951,21 +976,20 @@ def screen_models_catalog(ctx: dict):
         best_model = health.get("best_model")
         last_check = health.get("last_check_seconds_ago")
 
-        auto_state = (
-            f"{UI.BOLD}{UI.NEON_GREEN}ON{UI.RESET} {UI.DIM}{UI.GRAY}(fastest healthy model auto-selected){UI.RESET}"
-            if auto_on
-            else f"{UI.BOLD}{UI.GRAY}OFF{UI.RESET} {UI.DIM}{UI.GRAY}(manual selection){UI.RESET}"
+        # Option 1 — AUTO-BEST (default)
+        pointer = f"{UI.BOLD}{UI.NEON_GREEN}❯{UI.RESET}" if sel == 0 else " "
+        bg_prefix = UI.BG_SELECT if sel == 0 else ""
+        active_badge = f" {UI.BG_GREEN_BADGE} ● ACTIVE {UI.RESET}" if auto_on else ""
+        default_badge = "" if auto_on else f" {UI.DIM}{UI.GRAY}[DEFAULT]{UI.RESET}"
+        print(
+            f"  {pointer} {bg_prefix}{UI.BOLD}{UI.AMBER_GOLD}[1] ⚡ AUTO-BEST SELECT{UI.RESET} "
+            f"{UI.DIM}{UI.GRAY}— ping all models, use the fastest healthy one{UI.RESET}{active_badge}{default_badge}"
         )
-        print(f"  {UI.BOLD}{UI.AMBER_GOLD}⚡ AUTO-BEST MODE :{UI.RESET} {auto_state}")
-        if health_results:
-            age_txt = f"{int(last_check)}s ago" if last_check is not None else "just now"
-            healthy_n = sum(1 for r in health_results.values() if r.get("ok"))
-            print(f"  {UI.DIM}{UI.GRAY}Last probe: {age_txt} • {healthy_n}/{len(health_results)} models healthy{UI.RESET}")
-        print()
 
+        # Options 2..N+1 — specific models
         for idx, m in enumerate(models):
-            is_sel = (idx == sel)
-            is_act = m.get("is_active", False)
+            is_sel = (sel == idx + 1)
+            is_act = m.get("is_active", False) and not auto_on
             pointer = f"{UI.BOLD}{UI.NEON_GREEN}❯{UI.RESET}" if is_sel else " "
             active_badge = f" {UI.BG_GREEN_BADGE} ● ACTIVE {UI.RESET}" if is_act else ""
             name_col = f"{UI.BOLD}{UI.NEON_GREEN}" if is_sel else f"{UI.BOLD}{UI.WHITE}"
@@ -981,30 +1005,31 @@ def screen_models_catalog(ctx: dict):
                 latency_badge = f"{UI.NEON_RED}✖ {err_short}{UI.RESET}"
             best_badge = f" {UI.BOLD}{UI.AMBER_GOLD}★ BEST{UI.RESET}" if m["id"] == best_model else ""
 
-            print(f"  {pointer} {bg_prefix}{name_col}[{m['index']}] {m['name']}{UI.RESET} {UI.DIM}({m['id']}){UI.RESET}{active_badge} {latency_badge}{best_badge}")
+            print(f"  {pointer} {bg_prefix}{name_col}[{idx + 2}] {m['name']}{UI.RESET} {UI.DIM}({m['id']}){UI.RESET}{active_badge} {latency_badge}{best_badge}")
             in_mods = ", ".join(x.capitalize() for x in (m.get("input_modalities") or ["text"]))
             out_mods = ", ".join(x.capitalize() for x in (m.get("output_modalities") or ["text"]))
             print(f"      {UI.DIM}{UI.GRAY}Input: {in_mods} → Output: {out_mods}{UI.RESET}")
 
+        if health_results:
+            age_txt = f"{int(last_check)}s ago" if last_check is not None else "just now"
+            healthy_n = sum(1 for r in health_results.values() if r.get("ok"))
+            print(f"\n  {UI.DIM}{UI.GRAY}Last probe: {age_txt} • {healthy_n}/{len(health_results)} models healthy{UI.RESET}")
+
         if notice:
             print(f"\n  {notice}")
 
-        print(f"\n  {UI.GRAY}Use {UI.WHITE}[↑/↓]{UI.GRAY} select, {UI.WHITE}[Enter]{UI.GRAY} activate, {UI.WHITE}[A]{UI.GRAY} add, {UI.WHITE}[T]{UI.GRAY} toggle Auto-Best, {UI.WHITE}[H]{UI.GRAY} run health check, {UI.WHITE}[Esc / B]{UI.GRAY} back.{UI.RESET}")
+        print(f"\n  {UI.GRAY}Press {UI.WHITE}[1-{total_options}]{UI.GRAY} to select • {UI.WHITE}[↑/↓]{UI.GRAY} navigate • {UI.WHITE}[Enter]{UI.GRAY} activate • {UI.WHITE}[A]{UI.GRAY} add • {UI.WHITE}[H]{UI.GRAY} health check • {UI.WHITE}[T]{UI.GRAY} toggle Auto-Best • {UI.WHITE}[Esc / B]{UI.GRAY} back.{UI.RESET}")
         sys.stdout.flush()
 
         key = read_key()
         if key in ("ESC", "b", "B", "q", "Q", "LEFT"):
             return
         elif key in ("UP", "k", "K", "w", "W"):
-            sel = (sel - 1) % max(1, len(models))
+            sel = (sel - 1) % max(1, total_options)
         elif key in ("DOWN", "j", "J", "s", "S"):
-            sel = (sel + 1) % max(1, len(models))
-        elif key and key.isdigit() and 1 <= int(key) <= len(models):
-            sel = int(key) - 1
-            res = model_switch_module.switch_model(models[sel]["id"])
-            notice = f"{UI.BOLD}{UI.NEON_GREEN}✔ Active model switched to: {res['active_model']}{UI.RESET}"
-            if res.get("auto_select_disabled"):
-                notice += f" {UI.DIM}{UI.GRAY}(Auto-Best OFF — manual pick){UI.RESET}"
+            sel = (sel + 1) % max(1, total_options)
+        elif key and key.isdigit() and 1 <= int(key) <= total_options:
+            notice = activate_option(int(key) - 1)
         elif key in ("t", "T"):
             new_state = not bool(engine.config.get("auto_select_model", False))
             sys.stdout.write(UI.SHOW_CURSOR)
@@ -1053,11 +1078,8 @@ def screen_models_catalog(ctx: dict):
                 notice = f"{UI.BOLD}{UI.NEON_GREEN}✔ Added & switched to '{new_id}'!{UI.RESET}"
                 if res.get("auto_select_disabled"):
                     notice += f" {UI.DIM}{UI.GRAY}(Auto-Best OFF — manual pick){UI.RESET}"
-        elif key in ("ENTER", "RIGHT") and models:
-            res = model_switch_module.switch_model(models[sel]["id"])
-            notice = f"{UI.BOLD}{UI.NEON_GREEN}✔ Active model switched to: {res['active_model']}{UI.RESET}"
-            if res.get("auto_select_disabled"):
-                notice += f" {UI.DIM}{UI.GRAY}(Auto-Best OFF — manual pick){UI.RESET}"
+        elif key in ("ENTER", "RIGHT"):
+            notice = activate_option(sel)
 
 
 def screen_connection_mode(ctx: dict):
@@ -1206,7 +1228,7 @@ def run_desktop_dashboard(ctx: dict) -> str:
             },
             {
                 "num": "3",
-                "title": "Available Models & Switcher",
+                "title": "Select Model (Auto-Best / Manual)",
                 "color": UI.WHITE,
                 "badge": (
                     f"{UI.BOLD}{UI.PURPLE_GLOW}[{active_model.split('/')[-1]}]{UI.RESET} {UI.DIM}({total_models}){UI.RESET}"

@@ -1,0 +1,12 @@
+﻿# NVIDIAFKU runtime files (never commit these)
+.env
+cli_preferences.json
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Old HTTPS certs (no longer generated, just in case)
+*.pem
+localhost-key.pem
