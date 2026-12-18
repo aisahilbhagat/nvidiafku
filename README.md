@@ -25,7 +25,6 @@ NVIDIAFKU || Nvidia API endpoint cleanup to use for roleplay and normal use.
 | `minimaxai/minimax-m3.1-flash` | MiniMax native multimodal MoE model for coding, agentic workflows, computer use, and cybersecurity | 1M | 428B (23B active) | Text, Image, Video | Text |
 | `z-ai/glm-5.3-flash` | Z.ai natively multimodal GLM-5 MoE model for coding, reasoning, and multimodal workloads | 1M | 320B (18B active) | Text, Image | Text |
 | `nvidia/nemotron-3-ultra-550b-a55b` | Open, efficient hybrid Mamba-Transformer MoE with 1M context, excelling in agentic reasoning, coding, planning, tool calling, and more | 1M | 561B | Text | Text |
-| `openai/gpt-oss-20b` | Smaller Mixture of Experts (MoE) text-only LLM for efficient AI reasoning and math | 131K | 21B | Text | Text |
 There are other text models also available but these are stable and ready to use for roleplay and coding tools.
 
 ## 🤖 AUTO-BEST MODEL MODE
